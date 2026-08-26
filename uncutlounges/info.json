@@ -1,0 +1,21 @@
+{
+  "author": [
+    "Uncut"
+  ],
+  "name": "UncutLounges",
+  "qualified_name": "UncutLounges",
+  "install_msg": "🔊 **Uncut Private Lounges** installed!\nRun `[p]loungeset setup` to create the Join to Create channel, the lounge category and the button control panel.\nMembers can then manage their lounge with `[p]lounge` / `/lounge` or the buttons in the interface channel.",
+  "short": "Temporary private voice lounges with a button control panel.",
+  "description": "VoiceMaster-style temporary private voice channels branded as Uncut Private Lounges. Members join a Join to Create channel to get their own lounge, then control it from a persistent button interface or prefix/slash commands: lock, unlock, ghost (hide), reveal, rename, user limit, bitrate, music mode, permit, reject, kick, claim, transfer, per-lounge roles and more. Lounges are deleted automatically when empty.",
+  "tags": [
+    "voice",
+    "temporary",
+    "channels",
+    "voicemaster",
+    "utility",
+    "private"
+  ],
+  "requirements": [],
+  "min_bot_version": "3.5.0",
+  "end_user_data_statement": "This cog stores Discord IDs (users, roles and channels) to track lounge ownership, per-lounge permission grants and roles to apply while members are lounging. Registry entries are deleted when a lounge is deleted, and all data for a server can be wiped with [p]loungeset reset. No message content or voice data is stored."
+}
