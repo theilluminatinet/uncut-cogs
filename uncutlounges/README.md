@@ -11,8 +11,8 @@ It's feature-compatible with VoiceMaster-style bots (such as [bleed.bot](https:/
 | VoiceMaster feature | Uncut Private Lounges equivalent |
 | --- | --- |
 | Join to Create channel | `[p]loungeset joinchannel` — multiple channels supported |
-| `#interface` channel with buttons | `[p]loungeset interface` — persistent button control panel |
-| One-command setup | `[p]loungeset setup` — creates category + JTC + interface channel |
+| `#interface` channel with buttons | ✅ Better: the panel lives **inside each lounge's own text chat** |
+| One-command setup | `[p]loungeset setup` — creates category + JTC channel |
 | Redirect channels to a category | `[p]loungeset category` |
 | Default name (`{user}` etc.) | `[p]loungeset name` — `{user}`, `{user.name}`, `{user.display_name}` |
 | Default bitrate (8–384) | `[p]loungeset bitrate` |
@@ -30,8 +30,9 @@ It's feature-compatible with VoiceMaster-style bots (such as [bleed.bot](https:/
 | `music` (mute everyone but owner) | 🔘 Music Mode button · `/lounge music` |
 | kick | 🔘 Kick button · `/lounge kick` |
 | Auto-delete when empty | ✅ Built-in (plus a background cleanup task) |
+| `activity` (Watch Together etc.) | 🔘 🎮 Activity button — pick from 9 Discord Activities |
 
-Extras on top of parity: per-lounge info embed, owner control panels DM'd/posted on creation, three owner-left fallback modes (`stay` / `transfer` / `delete`), configurable embed accent color, `[p]loungeset sync` role repair, and a permissions self-check in `[p]loungeset settings`.
+Extras on top of parity: per-lounge info embed, **VoiceMaster-style panels (emoji-only buttons + "Button Usage" legend) posted in every lounge's own text chat**, ➕/➖ limit steppers, Discord Activities, three owner-left fallback modes (`stay` / `transfer` / `delete`), configurable embed accent color (neutral dark by default), `[p]loungeset sync` role repair, and a permissions self-check in `[p]loungeset settings`.
 
 ---
 
@@ -81,17 +82,20 @@ Copy the `uncutlounges` folder into your Red instance's cog path (`[p]finddata` 
 1. `[p]loungeset setup` — creates:
    - 📂 category **🔊 Uncut Private Lounges**
    - ➕ voice channel **Join to Create**
-   - 🎛️ text channel **#lounge-controls** containing the pinned button control panel
-2. (Optional) Lock **#lounge-controls** so the panel stays at the top — that's exactly what bleed's docs recommend too.
-3. Done. Anyone who joins **Join to Create** is moved into their own lounge and receives a personal control panel (DM by default).
+2. Done. Anyone who joins **Join to Create** is moved into their own lounge, and the **button control panel is posted right inside the lounge's own text chat** (Discord's text-in-voice) — no dedicated interface channel needed.
+3. Open the chat from inside the voice channel (💬 icon) to see the panel.
 
-The control panel is a **persistent** view — it keeps working across bot restarts, in the interface channel, in owner DMs, and as ephemeral `/lounge panel` responses.
+The control panel is a **persistent** view — it keeps working across bot restarts, in every lounge's chat, and as an ephemeral panel via `/lounge`.
+
+> **Upgrading from v1.0?** The old `#lounge-controls` interface channel and DM'd owner panels are gone. Old keys are migrated out automatically on load; you can delete the old interface channel. Run `[p]lounge panel` from inside a lounge to (re)post its panel.
 
 ---
 
 ## 🎛️ The GUI
 
-Buttons act on **the voice channel the clicker is currently in** — so one panel serves the whole server. Renames, limits, bitrates, permits, rejects, kicks and transfers open a small pop-up form (modal); type a mention, an ID, or a number and submit.
+The panel mirrors bleed's VoiceMaster interface: a dark embed titled **🔊 Uncut Lounge Interface** with a **Button Usage** legend, followed by rows of **emoji-only gray buttons**. Buttons act on **the lounge the panel message is posted in** — every lounge has its own panel. Panels summoned elsewhere (e.g. `/lounge`) fall back to the voice channel you're currently in. Renames, exact limits, bitrates, permits, rejects, kicks and transfers open a small pop-up form (modal); type a mention, an ID, or a number and submit.
+
+**Row 1 — channel state**
 
 | Button | Action |
 | --- | --- |
@@ -99,16 +103,28 @@ Buttons act on **the voice channel the clicker is currently in** — so one pane
 | 🔓 Unlock | Everyone can join again |
 | 👻 Ghost | Hide the lounge from the channel list |
 | 👁️ Reveal | Show it again |
+| 👑 Claim | Take over a lounge whose owner has left |
+
+**Row 2 — membership & quick tweaks**
+
+| Button | Action |
+| --- | --- |
+| 👢 Kick | Disconnect a member (modal) — they can rejoin unless locked/rejected |
+| 🎮 Activity | Start a Discord Activity (Watch Together, Poker, Chess, …) — posts an invite in the lounge |
 | ℹ️ Info | Owner, creation time, bitrate, limit, members, status |
+| ➕ / ➖ | Increase / decrease the user limit by one |
+
+**Rows 3–4 — settings & access**
+
+| Button | Action |
+| --- | --- |
 | 📝 Rename | New name (Discord allows 2 renames / 10 min) |
-| 👥 Limit | User limit 0–99 (0 = no limit) |
+| 👥 Limit | Exact user limit 0–99 (0 = no limit) |
 | 🎙️ Bitrate | 8–384 kbps (capped to your server's boost tier) |
 | 🎵 Music Mode | Mutes everyone except the owner (bots stay audible) |
 | ✅ Permit | Let a specific member *or role* see & join |
 | ⛔ Reject | Block a member/role from joining **and disconnect them** |
-| 👢 Kick | Disconnect a member (they can rejoin unless locked/rejected) |
 | 🔀 Transfer | Hand ownership to someone in the lounge |
-| 👑 Claim | Take over a lounge whose owner has left |
 
 Members with **Manage Channels** can use every control on any lounge.
 
@@ -122,7 +138,8 @@ Every command works with your prefix **and** as a slash command (hybrid). All us
 
 | Command | Description |
 | --- | --- |
-| `lounge` / `lounge panel` | Summon the button control panel |
+| `lounge` | Ephemeral button control panel (works anywhere) |
+| `lounge panel` | (Re)post the control panel into your lounge's text chat |
 | `lounge info` | Details about the lounge you're in |
 | `lounge name <name>` (alias `rename`) | Rename your lounge |
 | `lounge limit <0-99>` | Cap how many can join |
@@ -141,19 +158,16 @@ Every command works with your prefix **and** as a slash command (hybrid). All us
 
 | Command | Description |
 | --- | --- |
-| `loungeset setup` | Create category + Join to Create + interface channel |
+| `loungeset setup` | Create category + Join to Create channel |
 | `loungeset joinchannel [voice channel]` | Add/remove a Join to Create channel (blank = list) |
 | `loungeset category [category]` | Where new lounges are created (blank = none) |
-| `loungeset interface [text channel]` | Post the control panel |
 | `loungeset name <template>` | Default name: `{user}`, `{user.name}`, `{user.display_name}` |
 | `loungeset bitrate <8-384>` | Default bitrate (kbps) |
 | `loungeset limit <0-99>` | Default user limit |
 | `loungeset region <region>` | `auto`, `brazil`, `hongkong`, `india`, `japan`, `rotterdam`, `russia`, `singapore`, `south-korea`, `southafrica`, `sydney`, `us-central`, `us-east`, `us-south`, `us-west` |
 | `loungeset joinrole [role]` | Role granted while lounging (blank = clear) |
 | `loungeset fallback <stay\|transfer\|delete>` | What happens when the owner leaves |
-| `loungeset sendpanel <true/false>` | Whether new owners get a control panel |
-| `loungeset panelchannel [text channel]` | Where owner panels go (blank = DM) |
-| `loungeset color <#hex>` | Embed accent color (default `#D4AF37` gold) |
+| `loungeset color <#hex>` | Embed accent color (default `#3B3B41` neutral dark) |
 | `loungeset settings` | Full config + bot permission self-check |
 | `loungeset sync` | Re-check lounge roles, drop stale data |
 | `loungeset purge` | Delete every active lounge |
@@ -165,7 +179,7 @@ Every command works with your prefix **and** as a slash command (hybrid). All us
 
 1. A member joins a **Join to Create** channel.
 2. The bot instantly creates a voice channel (name from the template, default bitrate/limit/region) in the configured category, with overwrites that make the joiner the **owner** — they can even use Discord's own channel editing on it.
-3. The bot moves them in and sends them a personal control panel (DM or configured channel).
+3. The bot moves them in and posts the button control panel **inside the lounge's text chat**.
 4. The owner controls it via buttons or commands. Lock/ghost/permit/reject work through real permission overwrites, so Discord itself enforces them.
 5. When the last human leaves, the lounge is deleted automatically. If just the *owner* leaves, the configured **fallback** applies:
    - `stay` (default, VoiceMaster-style) — the lounge stays; anyone inside can **claim** it.
@@ -188,11 +202,13 @@ A background task runs every 5 minutes to remove empty lounges and registry entr
 ## 🔧 Troubleshooting
 
 - **Nothing happens when joining Join to Create** → check `[p]loungeset settings`; the bot needs **Manage Channels** and **Move Members**.
-- **Buttons say "this isn't an Uncut Private Lounge"** → you must be *inside* your lounge when clicking; the panel controls the channel you're connected to.
+- **Buttons say "this isn't an Uncut Private Lounge"** → panels posted inside a lounge control *that* lounge; panels summoned elsewhere (e.g. `/lounge`) control the voice channel you're currently in — join your lounge first.
 - **Join/lounge roles aren't applied** → the role must be **below the bot's top role**; then run `[p]loungeset sync`.
 - **Rename fails** → Discord hard-limits channel renames to twice per 10 minutes.
 - **Region setting has no effect** → Discord has deprecated manual voice regions in favour of automatic routing; the option is kept for parity and may be ignored by Discord.
 - **Stale channels after downtime** → `[p]loungeset sync`, or wait for the cleanup task.
+- **No panel appears in a new lounge** → the bot needs **Send Messages** + **Embed Links** in that channel category; its own overwrites are applied automatically. Run `[p]lounge panel` to retry.
+- **🎮 Activity button fails** → activities need the bot to have **Create Invite**, and Discord decides activity availability per server.
 
 ## 🔐 Data & privacy
 

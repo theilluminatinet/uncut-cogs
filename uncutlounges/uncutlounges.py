@@ -7,8 +7,11 @@ through a persistent GUI of buttons and modals — plus prefix and slash
 commands. Feature-compatible with VoiceMaster-style bots:
 
 * Join to Create channel(s) — joining spawns a personal lounge.
-* Interface channel with a pinned button control panel (survives restarts).
-* Lock/unlock, ghost/unghost (hide/reveal), rename, user limit, bitrate.
+* Every lounge gets its own button control panel in the lounge's **text
+  chat** (Discord's text-in-voice) — no dedicated interface channel needed.
+* VoiceMaster-style panel: emoji-only buttons with a "Button Usage" legend.
+* Lock/unlock, ghost/unghost (hide/reveal), rename, user limit (+/- steppers
+  and exact), bitrate, and Discord Activities (Watch Together & friends).
 * Music mode — mute everyone but the owner (and bots).
 * Permit / reject members *or roles*, kick, claim, transfer ownership.
 * Per-lounge role and a global "join role" while members are lounging.
@@ -22,8 +25,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Dict, Literal, Optional, Union
 
 import discord
@@ -33,7 +38,7 @@ from redbot.core.bot import Red
 from redbot.core.utils.views import ConfirmView
 
 from .helpers import format_channel_name, parse_int, resolve_target, sanitize_name
-from .views import LoungeControlView
+from .views import ActivitySelectView, LoungeControlView
 
 __all__ = ("UncutLounges",)
 
@@ -42,19 +47,19 @@ AUDIT = "Uncut Private Lounges"
 GUILD_DEFAULTS: Dict[str, Union[None, int, str, bool, list, dict]] = {
     "channels": [],            # Join to Create voice channel IDs
     "category": None,          # Category new lounges are created under
-    "interface_channel": None, # Channel holding the pinned control panel
-    "interface_message": None, # ID of the pinned control panel message
     "name": "🔊 {user}'s Lounge",
     "bitrate": 64,             # kbps
     "region": None,            # rtc region id, None = automatic
     "limit": 0,                # default user limit, 0 = unlimited
     "join_role": None,         # role granted while a member is in any lounge
     "fallback": "stay",        # stay | transfer | delete — when the owner leaves
-    "send_panel": True,        # DM/post a control panel to new lounge owners
-    "panel_channel": None,     # where owner panels go; None = DM
-    "color": 0xD4AF37,         # accent colour for embeds
+    "color": 0x3B3B41,         # accent colour for embeds (neutral dark, VoiceMaster-style)
     "lounges": {},             # channel ID -> lounge entry
 }
+
+# Config keys from <=1.0.0 that no longer exist (panel now lives in each
+# lounge's own text chat instead of a dedicated interface channel).
+LEGACY_KEYS = ("interface_channel", "interface_message", "send_panel", "panel_channel")
 
 # Overwrites handed to the lounge owner.
 OWNER_PERMS = dict(
@@ -69,7 +74,9 @@ OWNER_PERMS = dict(
     priority_speaker=True,
 )
 
-# Overwrites the cog reserves for itself on every lounge.
+# Overwrites the cog reserves for itself on every lounge.  Alongside voice
+# management this includes the permissions needed to post and keep the button
+# panel inside the lounge's own text chat (text-in-voice).
 BOT_PERMS = dict(
     view_channel=True,
     connect=True,
@@ -77,6 +84,9 @@ BOT_PERMS = dict(
     manage_channels=True,
     manage_permissions=True,
     move_members=True,
+    send_messages=True,
+    embed_links=True,
+    read_message_history=True,
 )
 
 REGION_CHOICES = Literal[
@@ -103,7 +113,7 @@ FALLBACK_CHOICES = Literal["stay", "transfer", "delete"]
 class UncutLounges(commands.Cog):
     """Temporary private voice lounges with a button control panel."""
 
-    __version__ = "1.0.0"
+    __version__ = "1.1.0"
 
     def __init__(self, bot: Red):
         self.bot = bot
@@ -120,7 +130,16 @@ class UncutLounges(commands.Cog):
         self._view = LoungeControlView(self)
         # One persistent instance serves every panel message in every guild.
         self.bot.add_view(self._view)
+        await self._migrate_legacy_config()
         self.cleanup_loop.start()
+
+    async def _migrate_legacy_config(self) -> None:
+        """Drop keys used by <=1.0.0 (dedicated interface channel / DM panels)."""
+        for guild_id in await self.config.all_guilds():
+            conf = self.config.guild(discord.Object(id=guild_id))
+            for key in LEGACY_KEYS:
+                with contextlib.suppress(Exception):
+                    await conf.clear_raw(key)
 
     def cog_unload(self) -> None:
         if self.cleanup_loop.is_running():
@@ -204,12 +223,16 @@ class UncutLounges(commands.Cog):
         with contextlib.suppress(discord.HTTPException):
             return await ctx.send(**kwargs)
 
-    async def _irespond(self, interaction: discord.Interaction, content=None, *, embed=None, ephemeral=True):
+    async def _irespond(
+        self, interaction: discord.Interaction, content=None, *, embed=None, view=None, ephemeral=True
+    ):
         kwargs = {}
         if content is not None:
             kwargs["content"] = content
         if embed is not None:
             kwargs["embed"] = embed
+        if view is not None:
+            kwargs["view"] = view
         if ephemeral:
             kwargs["ephemeral"] = True
         try:
@@ -248,50 +271,35 @@ class UncutLounges(commands.Cog):
     # Embeds
     # ------------------------------------------------------------------
 
-    async def _panel_embed(
-        self,
-        guild: discord.Guild,
-        *,
-        owner: Optional[discord.Member] = None,
-        channel: Optional[discord.VoiceChannel] = None,
-    ) -> discord.Embed:
+    async def _panel_embed(self, guild: discord.Guild) -> discord.Embed:
+        """VoiceMaster-style panel: short description + button legend."""
         color = await self._brand_color(guild)
-        description = (
-            "Join the **Join to Create** voice channel and your own private lounge "
-            "appears — you're the owner.\n\n"
-            "**Control it from here:** stay in your lounge and press a button."
-        )
-        if owner is not None:
-            where = f" {channel.mention}" if channel is not None else ""
-            description = (
-                f"{owner.mention}, your lounge{where} is ready — the room is yours.\n\n"
-                "**Control it from here:** stay in your lounge and press a button."
-            )
-        embed = discord.Embed(title="🔊 Uncut Private Lounges", color=color, description=description)
-        embed.add_field(
-            name="🔒 Lock · 🔓 Unlock", value="Stop or allow new people from joining.", inline=False
+        embed = discord.Embed(
+            title="🔊 Uncut Lounge Interface",
+            color=color,
+            description="Use the buttons below to control your voice channel.",
         )
         embed.add_field(
-            name="👻 Ghost · 👁️ Reveal", value="Hide or show the lounge in the channel list.", inline=False
-        )
-        embed.add_field(
-            name="📝 Rename · 👥 Limit · 🎙️ Bitrate",
-            value="Restyle your lounge and cap how many can join.",
-            inline=False,
-        )
-        embed.add_field(
-            name="✅ Permit · ⛔ Reject · 👢 Kick",
-            value="Choose exactly who gets in.",
-            inline=False,
-        )
-        embed.add_field(
-            name="👑 Claim · 🔀 Transfer",
-            value="Take over an abandoned lounge or hand yours to someone else.",
-            inline=False,
-        )
-        embed.add_field(
-            name="🎵 Music Mode · ℹ️ Info",
-            value="Mute everyone but you and the bots, or peek at the lounge's details.",
+            name="Button Usage",
+            value=(
+                "🔒 — Lock the voice channel\n"
+                "🔓 — Unlock the voice channel\n"
+                "👻 — Ghost the voice channel\n"
+                "👁️ — Reveal the voice channel\n"
+                "👑 — Claim the voice channel\n"
+                "👢 — Disconnect a member\n"
+                "🎮 — Start an activity\n"
+                "ℹ️ — View channel information\n"
+                "➕ — Increase the user limit\n"
+                "➖ — Decrease the user limit\n"
+                "📝 — Rename the voice channel\n"
+                "👥 — Set an exact user limit\n"
+                "🎙️ — Change the bitrate\n"
+                "🎵 — Toggle music mode\n"
+                "✅ — Permit a member or role\n"
+                "⛔ — Reject a member or role\n"
+                "🔀 — Transfer ownership"
+            ),
             inline=False,
         )
         embed.set_footer(text="Uncut Private Lounges • The room is yours")
@@ -405,37 +413,21 @@ class UncutLounges(commands.Cog):
             return
 
         await self._sync_member_roles(member)
-        if settings.get("send_panel", True):
-            await self._send_owner_panel(member, channel)
+        await self._post_lounge_panel(channel)
 
-    async def _send_owner_panel(self, member: discord.Member, channel: discord.VoiceChannel) -> None:
-        guild = member.guild
+    async def _post_lounge_panel(self, channel: discord.VoiceChannel) -> None:
+        """Post the button control panel inside the lounge's own text chat."""
+        guild = channel.guild
         conf = self.config.guild(guild)
-        embed = await self._panel_embed(guild, owner=member, channel=channel)
-
-        target = None
-        panel_channel_id = await conf.panel_channel()
-        if panel_channel_id:
-            maybe = guild.get_channel(panel_channel_id)
-            if isinstance(maybe, discord.TextChannel):
-                target = maybe
-        if target is None:
-            try:
-                target = await member.create_dm()
-            except discord.HTTPException:
-                return
-
-        content = None if isinstance(target, discord.DMChannel) else member.mention
         try:
-            message = await target.send(content=content, embed=embed, view=self._view)
+            message = await channel.send(embed=await self._panel_embed(guild), view=self._view)
         except discord.HTTPException:
-            return
-
+            return  # text-in-voice unavailable or missing permissions — lounge still works
         async with self._guild_lock(guild.id):
             async with conf.lounges() as L:
                 entry = L.get(str(channel.id))
                 if entry is not None:
-                    entry["panel"] = {"channel": message.channel.id, "message": message.id}
+                    entry["panel"] = {"channel": channel.id, "message": message.id}
 
     async def _delete_lounge(self, channel: discord.VoiceChannel, entry: dict, *, reason: str) -> None:
         guild = channel.guild
@@ -662,6 +654,45 @@ class UncutLounges(commands.Cog):
         shown = str(value) if value else "no limit"
         return f"👥 User limit set to **{shown}**."
 
+    async def act_activity(
+        self,
+        channel_id: int,
+        application_id: int,
+        emoji: str,
+        label: str,
+        started_by: discord.abc.User,
+    ) -> str:
+        """Create an activity invite for a lounge and post it in its text chat."""
+        channel = self.bot.get_channel(channel_id)
+        if channel is None or not isinstance(channel, discord.VoiceChannel):
+            return "❌ This lounge no longer exists."
+        try:
+            # discord.py >= 2.7 takes an id; older versions take an object.
+            params = inspect.signature(channel.create_invite).parameters
+            if "target_application_id" in params:
+                invite = await channel.create_invite(
+                    target_application_id=application_id,
+                    max_age=3600,
+                    reason=f"{AUDIT}: activity started",
+                )
+            else:
+                invite = await channel.create_invite(
+                    target_application=SimpleNamespace(id=application_id),
+                    max_age=3600,
+                    reason=f"{AUDIT}: activity started",
+                )
+        except discord.HTTPException:
+            return (
+                "⚠️ I couldn't create an activity invite — Discord may not offer "
+                "activities in this server, or I lack **Create Invite** permissions."
+            )
+        with contextlib.suppress(discord.HTTPException):
+            await channel.send(
+                f"{emoji} **{started_by.display_name}** started **{label}**! "
+                f"Hop in and launch it from this invite: {invite.url}"
+            )
+        return f"{emoji} **{label}** invite posted in the lounge — enjoy!"
+
     async def act_bitrate(self, channel: discord.VoiceChannel, kbps: int) -> str:
         max_kbps = int((channel.guild.bitrate_limit or 384_000) // 1000)
         note = ""
@@ -764,6 +795,15 @@ class UncutLounges(commands.Cog):
             if number is None or not 0 <= number <= 99:
                 return "⚠️ The user limit must be a number from **0** (no limit) to **99**."
             return await self.act_limit(channel, number)
+        if action in ("limit_up", "limit_down"):
+            current = int(getattr(channel, "user_limit", 0) or 0)
+            delta = 1 if action == "limit_up" else -1
+            new_value = max(0, min(99, current + delta))
+            arrow = "➕" if delta > 0 else "➖"
+            if new_value == current:
+                return f"{arrow} The user limit is already at **{'no limit' if current == 0 else current}**."
+            message = await self.act_limit(channel, new_value)
+            return f"{arrow} {message}"
         if action == "bitrate":
             number = parse_int(value)
             if number is None or not 8 <= number <= 384:
@@ -818,6 +858,18 @@ class UncutLounges(commands.Cog):
         if guild is None or not isinstance(member, discord.Member):
             await self._irespond(interaction, "⚠️ That only works inside a server.")
             return None
+
+        # Panels normally live in the lounge's own text chat: if this
+        # interaction came from a registered lounge channel, that's the
+        # lounge the buttons control — no matter where the clicker is.
+        host = interaction.channel
+        if isinstance(host, discord.VoiceChannel):
+            entry = await self._get_entry(host)
+            if entry is not None:
+                return host, entry
+
+        # Fall back to the clicker's current voice channel (ephemeral panels,
+        # panels posted in regular text channels, legacy interface messages).
         voice = member.voice
         if voice is None or voice.channel is None:
             await self._irespond(
@@ -849,6 +901,12 @@ class UncutLounges(commands.Cog):
             return
         if entry.get("owner") != member.id and not member.guild_permissions.manage_channels:
             await self._irespond(interaction, "🔑 Only the **lounge owner** can do that.")
+            return
+        if action == "activity":
+            view = ActivitySelectView(self, channel.id)
+            await self._irespond(
+                interaction, "🎮 Pick an activity to start in **this lounge**:", view=view
+            )
             return
         message = await self._dispatch_action(channel, entry, action)
         await self._irespond(interaction, message)
@@ -992,10 +1050,6 @@ class UncutLounges(commands.Cog):
         if await conf.category() == channel_id:
             await conf.category.set(None)
 
-        if await conf.interface_channel() == channel_id:
-            await conf.interface_channel.set(None)
-            await conf.interface_message.set(None)
-
         lounges = await conf.lounges()
         key = str(channel_id)
         entry = lounges.get(key)
@@ -1013,8 +1067,16 @@ class UncutLounges(commands.Cog):
         if guild is None:
             return
         conf = self.config.guild(guild)
-        if await conf.interface_message() == payload.message_id:
-            await conf.interface_message.set(None)
+        lounges = await conf.lounges()
+        for key, entry in lounges.items():
+            panel = entry.get("panel") if isinstance(entry, dict) else None
+            if panel and panel.get("message") == payload.message_id:
+                async with self._guild_lock(guild.id):
+                    async with conf.lounges() as L:
+                        stored = L.get(key)
+                        if stored is not None:
+                            stored["panel"] = None
+                break
 
     # ------------------------------------------------------------------
     # User commands — [p]lounge / /lounge
@@ -1023,12 +1085,8 @@ class UncutLounges(commands.Cog):
     @commands.hybrid_group(name="lounge", invoke_without_command=True)
     @commands.guild_only()
     async def lounge(self, ctx: commands.Context) -> None:
-        """Control your Uncut Private Lounge."""
-        channel = None
-        if ctx.author.voice is not None and ctx.author.voice.channel is not None:
-            if await self._get_entry(ctx.author.voice.channel) is not None:
-                channel = ctx.author.voice.channel
-        embed = await self._panel_embed(ctx.guild, owner=ctx.author, channel=channel)
+        """Show the lounge control panel (with buttons)."""
+        embed = await self._panel_embed(ctx.guild)
         await self._ctx_send(ctx, embed=embed, view=self._view)
 
     async def _run_user_action(
@@ -1061,13 +1119,22 @@ class UncutLounges(commands.Cog):
     @lounge.command(name="panel")
     @commands.guild_only()
     async def lounge_panel(self, ctx: commands.Context) -> None:
-        """Get your lounge control panel (with buttons)."""
-        channel = None
-        if ctx.author.voice is not None and ctx.author.voice.channel is not None:
-            if await self._get_entry(ctx.author.voice.channel) is not None:
-                channel = ctx.author.voice.channel
-        embed = await self._panel_embed(ctx.guild, owner=ctx.author, channel=channel)
-        await self._ctx_send(ctx, embed=embed, view=self._view)
+        """(Re)post the control panel into your lounge's text chat."""
+        if ctx.author.voice is None or ctx.author.voice.channel is None:
+            await self._ctx_send(ctx, "🎧 You need to be **inside your lounge** to do that.")
+            return
+        channel = ctx.author.voice.channel
+        if await self._get_entry(channel) is None:
+            await self._ctx_send(ctx, "❌ This voice channel isn't an **Uncut Private Lounge**.")
+            return
+        try:
+            await channel.send(embed=await self._panel_embed(ctx.guild), view=self._view)
+        except discord.HTTPException:
+            await self._ctx_send(ctx, "⚠️ I couldn't post a panel in that lounge's text chat.")
+            return
+        await self._ctx_send(
+            ctx, "🎛️ Panel posted in your lounge's **text chat** — open the chat from the voice channel."
+        )
 
     @lounge.command(name="info")
     @commands.guild_only()
@@ -1258,11 +1325,9 @@ class UncutLounges(commands.Cog):
         data = await self.config.guild(guild).all()
         lounges = data.get("lounges") or {}
         channels = data.get("channels") or []
-        color = int(data.get("color") or 0xD4AF37) & 0xFFFFFF
+        color = int(data.get("color") or 0x3B3B41) & 0xFFFFFF
 
         category = guild.get_channel(data.get("category") or 0)
-        interface = guild.get_channel(data.get("interface_channel") or 0)
-        panel_channel = guild.get_channel(data.get("panel_channel") or 0)
 
         embed = discord.Embed(title="🔊 Uncut Private Lounges — Settings", color=color)
         embed.add_field(
@@ -1272,7 +1337,9 @@ class UncutLounges(commands.Cog):
         )
         embed.add_field(name="Category", value=category.mention if category else "*None*", inline=True)
         embed.add_field(
-            name="Interface", value=interface.mention if interface else "*Not set*", inline=True
+            name="Control panel",
+            value="Posted in each lounge's **text chat**",
+            inline=True,
         )
         embed.add_field(name="Active lounges", value=str(len(lounges)), inline=True)
         preview = discord.utils.escape_markdown(format_channel_name(data.get("name"), ctx.author))
@@ -1304,11 +1371,6 @@ class UncutLounges(commands.Cog):
             }.get(data.get("fallback") or "stay", "👑 Lounge stays (claimable)"),
             inline=True,
         )
-        embed.add_field(
-            name="Owner panels",
-            value=f"Sent to {panel_channel.mention}" if panel_channel else "Sent via DM",
-            inline=True,
-        )
         me = guild.me
         if me is not None:
             gp = me.guild_permissions
@@ -1331,7 +1393,7 @@ class UncutLounges(commands.Cog):
     @commands.guild_only()
     @commands.has_permissions(manage_channels=True)
     async def loungeset_setup(self, ctx: commands.Context) -> None:
-        """Create the lounge category, Join to Create channel and control panel."""
+        """Create the lounge category and Join to Create channel."""
         guild = ctx.guild
         me = guild.me
         if me is None or not me.guild_permissions.manage_channels:
@@ -1343,30 +1405,25 @@ class UncutLounges(commands.Cog):
         jtc = await guild.create_voice_channel(
             "➕ Join to Create", category=category, reason=f"{AUDIT}: setup"
         )
-        interface = await guild.create_text_channel(
-            "lounge-controls", category=category, reason=f"{AUDIT}: setup"
-        )
-        panel = await interface.send(embed=await self._panel_embed(guild), view=self._view)
 
         await conf.channels.set([jtc.id])
         await conf.category.set(category.id)
-        await conf.interface_channel.set(interface.id)
-        await conf.interface_message.set(panel.id)
 
         embed = discord.Embed(
             title="🔊 Uncut Private Lounges — Ready",
             color=await self._brand_color(guild),
             description=(
                 f"➕ {jtc.mention} — join this to spawn a private lounge.\n"
-                f"🎛️ {interface.mention} — the button control panel lives here.\n"
+                "🎛️ Every lounge comes with its own **button control panel inside the "
+                "lounge's text chat** — no extra interface channel needed.\n"
                 f"📂 Everything is created under **{category.name}**."
             ),
         )
         embed.add_field(
             name="Suggested finishing touches",
             value=(
-                "• Lock **#lounge-controls** so the panel stays at the top.\n"
                 "• Give me **Move Members** and **Manage Roles** (for join roles).\n"
+                "• Give me **Create Invite** so the 🎮 activity button can make invites.\n"
                 "• Run `[p]loungeset settings` anytime to review."
             ),
             inline=False,
@@ -1425,29 +1482,6 @@ class UncutLounges(commands.Cog):
         await conf.category.set(category.id)
         await self._ctx_send(ctx, f"📂 New lounges will be created under **{category.name}**.")
 
-    @loungeset.command(name="interface")
-    @commands.guild_only()
-    @commands.has_permissions(manage_channels=True)
-    @discord.app_commands.describe(channel="Text channel for the control panel (defaults to this channel)")
-    async def loungeset_interface(
-        self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None
-    ) -> None:
-        """Post the lounge control panel in a text channel."""
-        target = channel if channel is not None else ctx.channel
-        if not isinstance(target, discord.TextChannel):
-            await self._ctx_send(ctx, "⚠️ The control panel needs to go in a **text channel**.")
-            return
-        conf = self.config.guild(ctx.guild)
-        old = {"channel": await conf.interface_channel(), "message": await conf.interface_message()}
-        panel = await target.send(embed=await self._panel_embed(ctx.guild), view=self._view)
-        await self._try_delete_message(old)
-        await conf.interface_channel.set(target.id)
-        await conf.interface_message.set(panel.id)
-        await self._ctx_send(
-            ctx,
-            f"🎛️ Control panel posted in {target.mention}. Consider locking the channel so the "
-            "panel stays at the top.",
-        )
 
     @loungeset.command(name="name")
     @commands.guild_only()
@@ -1544,31 +1578,6 @@ class UncutLounges(commands.Cog):
         }
         await self._ctx_send(ctx, f"🔀 When an owner leaves: {labels[fallback]}.")
 
-    @loungeset.command(name="sendpanel")
-    @commands.guild_only()
-    @commands.has_permissions(manage_channels=True)
-    @discord.app_commands.describe(enabled="Whether new lounge owners get a control panel")
-    async def loungeset_sendpanel(self, ctx: commands.Context, enabled: bool) -> None:
-        """Toggle sending each new lounge owner a control panel."""
-        await self.config.guild(ctx.guild).send_panel.set(enabled)
-        state = "sent to" if enabled else "no longer sent to"
-        await self._ctx_send(ctx, f"🎛️ Owner control panels are now **{state}** new lounge owners.")
-
-    @loungeset.command(name="panelchannel")
-    @commands.guild_only()
-    @commands.has_permissions(manage_channels=True)
-    @discord.app_commands.describe(channel="Channel for owner control panels (leave empty to DM owners)")
-    async def loungeset_panelchannel(
-        self, ctx: commands.Context, channel: Optional[discord.TextChannel] = None
-    ) -> None:
-        """Choose where owner control panels are posted."""
-        conf = self.config.guild(ctx.guild)
-        if channel is None:
-            await conf.panel_channel.set(None)
-            await self._ctx_send(ctx, "📬 Owner control panels will be **DM'd** to lounge owners.")
-            return
-        await conf.panel_channel.set(channel.id)
-        await self._ctx_send(ctx, f"📬 Owner control panels will be posted in {channel.mention}.")
 
     @loungeset.command(name="color")
     @commands.guild_only()
@@ -1646,12 +1655,10 @@ class UncutLounges(commands.Cog):
                 await message.delete()
             await ctx.send("🚫 Cancelled.")
             return
-        interface = {"channel": await conf.interface_channel(), "message": await conf.interface_message()}
         for key, entry in list((await conf.lounges()).items()):
             channel = ctx.guild.get_channel(int(key))
             if channel is not None:
                 await self._delete_lounge(channel, entry, reason="reset requested by an admin")
-        await self._try_delete_message(interface)
         await conf.clear()
         await ctx.send("♻️ All lounges deleted and settings reset to defaults.")
 

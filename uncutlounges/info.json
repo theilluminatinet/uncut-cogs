@@ -4,9 +4,9 @@
   ],
   "name": "UncutLounges",
   "qualified_name": "UncutLounges",
-  "install_msg": "🔊 **Uncut Private Lounges** installed!\nRun `[p]loungeset setup` to create the Join to Create channel, the lounge category and the button control panel.\nMembers can then manage their lounge with `[p]lounge` / `/lounge` or the buttons in the interface channel.",
-  "short": "Temporary private voice lounges with a button control panel.",
-  "description": "VoiceMaster-style temporary private voice channels branded as Uncut Private Lounges. Members join a Join to Create channel to get their own lounge, then control it from a persistent button interface or prefix/slash commands: lock, unlock, ghost (hide), reveal, rename, user limit, bitrate, music mode, permit, reject, kick, claim, transfer, per-lounge roles and more. Lounges are deleted automatically when empty.",
+  "install_msg": "🔊 **Uncut Private Lounges** installed!\nRun `[p]loungeset setup` to create the Join to Create channel and the lounge category. Every lounge then gets its own VoiceMaster-style button control panel right in the lounge's text chat — members can also use `[p]lounge` / `/lounge` commands.",
+  "short": "Temporary private voice lounges with an in-chat button control panel.",
+  "description": "VoiceMaster-style temporary private voice channels branded as Uncut Private Lounges. Members join a Join to Create channel to get their own lounge; each lounge comes with a persistent emoji-button control panel posted in the lounge's own text chat (text-in-voice): lock, unlock, ghost (hide), reveal, rename, user limit (+/- steppers and exact), bitrate, music mode, Discord Activities, permit, reject, kick, claim, transfer, per-lounge roles and more. Also available as prefix/slash commands. Lounges are deleted automatically when empty.",
   "tags": [
     "voice",
     "temporary",
